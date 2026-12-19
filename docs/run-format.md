@@ -7,11 +7,11 @@ validation rules between them, the versioning policy and the limits within which
 computed from either format may be read. The machine-readable form of the output is
 [`schema/run.schema.json`](../schema/run.schema.json), a JSON Schema (draft 2020-12).
 
-The specification is step 1 of issue #107. The command line tool (`validate` and `build`)
-and the viewer's local opening of a run are specified here but not yet implemented.
-Throughout the document, *today* refers to the behaviour of `build_data.py`, `core.py` and
-`web/src` at the commit of this specification; *specified* refers to behaviour that the
-tool and the viewer must implement.
+The specification is step 1 of issue #107. The command line tool (`validate` and `build`,
+Section 3.1) implements Sections 2 to 4; the viewer's local opening of a run is specified
+here but not yet implemented. Throughout the document, *today* refers to the behaviour of
+`build_data.py`, `core.py` and `web/src` at the commit of this specification; *specified*
+refers to behaviour that the viewer must implement.
 
 ## 1. Purpose and scope
 
@@ -247,11 +247,54 @@ does not exceed it, which would make the recorded parameter false.
 
 The thresholds 4, 5, 6 and 16 assume the default parameters (`min_transitions` 5 and
 `min_window_transitions` 5); with overrides, the tool computes them from the values used.
-With 79 transitions, the default split gives 27, 26 and 26 transitions to the early,
-middle and late periods.
+With `k` the larger of `min_transitions` and `min_window_transitions`, W1 applies when the
+`T - 1` transitions of the period `all` are fewer than `k`, and W2 otherwise names the
+periods that have fewer than `k` transitions; the number 5 in both messages is replaced by
+`k`, and the threshold 4 of V13 does not change. When the two parameters differ, a cell
+can be eligible in a period that is too short for the stability test, so the messages then
+overstate the restriction on eligibility. With 79 transitions, the default split gives 27,
+26 and 26 transitions to the early, middle and late periods.
+
+The wording of V4 and V23 fills `{expected}` from the manifest table above or from the
+range of the schema, for example `an integer >= 2`, `a number >= 0 and <= 1` or
+`maximize or minimize`. An unknown key of `parameters` is reported as
+`parameters.{path} must be one of the keys {keys}, got an unknown key`. The window spans
+and `stability.seed` are derived from `T` and `seed`; an override may only repeat the
+derived value, and any other value is reported by V23. V23 also requires
+`decimals.fitness` and `decimals.best_fitness` to be equal, since `best_fitness[g]` must be
+the best exported value of `fitness` in generation `g` (Section 4.6).
 
 The `build` command also validates its own output against the schema and the invariants of
 Section 4.6 before writing it.
+
+### 3.1 The command line tool
+
+The tool is `neuroevo_field.py`, installed as the command `neuroevo-field` by the
+`pyproject.toml` of this repository (`pip install -e .`, editable because the tool reads
+`schema/run.schema.json` and the git metadata of the checkout) and available as
+`pixi run neuroevo-field`. Its argument `RUN` is a manifest or the folder that holds
+`run.json`. Pixi runs its tasks from the root of the repository, so with
+`pixi run neuroevo-field` a relative path is read from there.
+
+```bash
+neuroevo-field validate RUN
+neuroevo-field build RUN --out DIR
+```
+
+`validate` prints each violation as `error V12: {message}` or `warning W3: {message}`, in
+the order of the table, and exits with status 1 when there is at least one error.
+`build` runs the same validation and stops on an error. Otherwise it computes the run JSON
+with `build_data.build_run`, the function that builds the published runs, using the
+parameters of Section 4.5 with the overrides of the manifest, and validates the result with
+JSON Schema and the invariants of Section 4.6. Only when both checks pass does it write
+`DIR/<id>.json` and the side files of Section 4.4, named after `id`. It writes the `run` and
+`files` blocks and `provenance.input.manifest_sha256`, and leaves out `provenance.created`.
+The output keys that the manifest does not determine directly are filled as follows:
+`task` is the manifest's `task`, or its `id` when `task` is absent; `algo` is
+`algorithm.name`; `source` is the base name of the archive. The side files are written only
+for a network that the viewer renders: `<id>.w.bin` for `[2, 16, 1]`, `<id>.w8.bin` for
+`[784, h, 10]`, and `<id>.data.json` or `<id>.mnist.bin` when a dataset of the matching kind
+is present (W4, W5). `parent` is written when the archive holds `parent_index`.
 
 ## 4. Output: the run JSON
 
@@ -538,7 +581,8 @@ blocks. A complete synthetic file is
 ### 4.6 Invariants beyond the schema
 
 JSON Schema cannot relate lengths to `T`, `N` and `grid`. A valid file also satisfies the
-following rules, which `tests/test_run_schema.py` checks:
+following rules, which `neuroevo_field.invariant_errors` checks for the tool's output and for
+the published runs in `tests/test_run_schema.py`:
 
 - the lengths of Section 4.2, and `n × n` for the flow arrays;
 - in each period, the counts sum to `N` times the number of transitions of the period;
@@ -630,9 +674,10 @@ The following decisions were taken on this specification:
    reads no zip archives (Sections 4.4 and 6).
 4. The per-window counts are `summary.by_window`; issue #104 implements them.
 5. The MNIST subset is fixed at 3,000 examples in version 1 (Section 1).
-6. `jsonschema` becomes a development dependency in the pull request of the command line
-   tool. Until then `tests/test_run_schema.py` validates with its own validator for the
-   keywords the schema uses, which that pull request replaces with `jsonschema`.
+6. `jsonschema` is a development dependency of the pixi environment, added with the
+   command line tool, and replaces the validator that `tests/test_run_schema.py` carried
+   before. The tool validates its output with it, so `pyproject.toml` lists it among the
+   dependencies of the installed command.
 
 The following points remain open:
 

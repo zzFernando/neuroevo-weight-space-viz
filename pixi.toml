@@ -15,6 +15,7 @@ nodejs = ">=22.12,<23"
 [feature.dev.dependencies]
 pytest = ">=8"
 ruff = ">=0.6"
+jsonschema = ">=4.18"
 
 [environments]
 default = { features = ["dev"], solve-group = "default" }
@@ -24,6 +25,7 @@ web-install = { cmd = "npm ci", cwd = "web" }
 web-dev = { cmd = "npm run dev", cwd = "web" }
 web-build = { cmd = "npm run build", cwd = "web" }
 build-data = "python build_data.py"
+neuroevo-field = "python neuroevo_field.py"
 verify-data = "python -B verify_data.py"
 pack-data = { cmd = "COPYFILE_DISABLE=1 tar -czf site-data.tar.gz -C site data && shasum -a 256 site-data.tar.gz", depends-on = ["verify-data"] }
 test = "pytest -q"

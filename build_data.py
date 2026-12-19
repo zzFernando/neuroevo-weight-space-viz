@@ -96,10 +96,10 @@ def windows_for(n_tr: int):
 WINDOWS = windows_for(79)
 
 
-def field_json(f):
+def field_json(f, decimals=DECIMALS):
     return {"count": f.count.astype(int).ravel().tolist(), "n_trans": f.n_trans.ravel().tolist(),
-            "u": nn(f.u, DECIMALS["windows.u"]), "v": nn(f.v, DECIMALS["windows.v"]),
-            "disp": nn(f.disp, DECIMALS["windows.disp"]), "tier": f.tier.astype(int).ravel().tolist()}
+            "u": nn(f.u, decimals["windows.u"]), "v": nn(f.v, decimals["windows.v"]),
+            "disp": nn(f.disp, decimals["windows.disp"]), "tier": f.tier.astype(int).ravel().tolist()}
 
 
 def cell_counts(tier):
@@ -109,29 +109,48 @@ def cell_counts(tier):
             "stable_cells": int((tier >= 3).sum())}
 
 
-def parameters(n_transitions, seed, grid=GRID, flow_n=FLOW_N):
-    """Every pipeline parameter used for a run (docs/run-format.md, section 4.5)."""
-    spans = {name: [0, n_transitions] if span is None else list(span)
-             for name, span in windows_for(n_transitions).items()}
-    seed_base = core.BOOTSTRAP_RANDOM_STATE
+def default_parameters():
+    """The dissertation default of every pipeline parameter (docs/run-format.md, section 4.5),
+    without the values derived from a run: the window spans and the bootstrap seed."""
     return {
         "umap": {"n_neighbors": 15, "min_dist": 0.1, "metric": "euclidean", "random_state": UMAP_SEED,
                  "input": "raw_weights"},
         "transport": {"coupling": "uniform_assignment", "cost": "sqeuclidean", "space": "umap",
                       "order": "lexicographic_xy"},
-        "field": {"grid": grid, "anchor": "midpoint", "extent": "umap_bounding_box",
+        "field": {"grid": GRID, "anchor": "midpoint", "extent": "umap_bounding_box",
                   "min_count": MIN_COUNT, "min_transitions": MIN_TRANSITIONS,
-                  "windows": {"rule": "thirds_earliest_first", **spans}},
+                  "windows": {"rule": "thirds_earliest_first"}},
         "stability": {"method": "circular_block_bootstrap", "n_boot": N_BOOT,
-                      "block": BLOCK, "seed_base": seed_base,
-                      "seed": seed_base + seed, "min_window_transitions": 5, "lower_percentile": 2.5,
+                      "block": BLOCK, "seed_base": core.BOOTSTRAP_RANDOM_STATE,
+                      "seed": None, "min_window_transitions": 5, "lower_percentile": 2.5,
                       "same_sign_fraction": 0.95, "angle_percentile": 95, "max_angle_deg": 45},
         "declutter": {"method": "hex_lattice_densest_first",
                       "marker_frac": MARKER_FRAC, "density_neighbours": 12},
-        "flow": {"n": flow_n, "bandwidth_cells": 1.35, "bandwidth_grid": grid, "space": "hex"},
+        "flow": {"n": FLOW_N, "bandwidth_cells": 1.35, "bandwidth_grid": GRID, "space": "hex"},
         "fitness_rank": {"scope": "run", "ties": "average"},
         "decimals": dict(DECIMALS),
     }
+
+
+def _merge(base, overrides):
+    for key, value in overrides.items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            _merge(base[key], value)
+        else:
+            base[key] = value
+
+
+def parameters(n_transitions, seed, overrides=None):
+    """Every pipeline parameter used for a run (docs/run-format.md, section 4.5): the defaults,
+    replaced by the overrides of a manifest where it gives them, and the values derived from
+    the run (window spans and bootstrap seed). The overrides are assumed to be validated."""
+    params = default_parameters()
+    _merge(params, json.loads(json.dumps(overrides or {})))
+    spans = {name: [0, n_transitions] if span is None else list(span)
+             for name, span in windows_for(n_transitions).items()}
+    params["field"]["windows"] = {"rule": params["field"]["windows"]["rule"], **spans}
+    params["stability"]["seed"] = params["stability"]["seed_base"] + seed
+    return params
 
 
 def sha256(path):
@@ -188,6 +207,46 @@ def run_block(manifest):
     return block, manifest.get("record")
 
 
+def int16_weights(pops):
+    """Weights of a 2 -> 16 -> 1 network as little-endian int16 with one scale for the run: the
+    largest absolute weight divided by 32767, or 1 when every weight is 0."""
+    pops = np.asarray(pops, dtype=np.float32)
+    scale = float(np.abs(pops).max()) / 32767.0
+    if scale == 0:
+        scale = 1.0
+    return np.round(pops.ravel() / scale).astype("<i2").tobytes(), scale
+
+
+def int8_weights(pops, hid):
+    """Weights of a 784 -> hid -> 10 network as int8 with one scale for each layer of each
+    individual (the largest absolute weight divided by 127, or 1 when the layer is 0). Returns
+    the bytes and wq, the scales of layer 1 and layer 2 of each individual."""
+    pops = np.asarray(pops, dtype=np.float32)
+    w1, w2 = pops[..., : 784 * hid], pops[..., 784 * hid :]
+    s1 = np.abs(w1).max(-1) / 127.0
+    s2 = np.abs(w2).max(-1) / 127.0
+    s1[s1 == 0] = 1.0
+    s2[s2 == 0] = 1.0
+    q = np.concatenate([np.round(w1 / s1[..., None]), np.round(w2 / s2[..., None])], -1).astype(np.int8)
+    wq = [round(float(v), 7) if v >= 1e-3 else float(f"{v:.7g}") for v in np.stack([s1, s2], -1).ravel()]
+    return q.reshape(-1, pops.shape[-1]).tobytes(), wq
+
+
+def dataset_json(X, y):
+    """The 2D dataset of the decision map, coordinates rounded to 3 decimals."""
+    return json.dumps({"X": nn(X, 3), "y": np.asarray(y).astype(int).tolist()}, separators=(",", ":"))
+
+
+def mnist_bytes(X, y):
+    """An MNIST subset as raw bytes: per-pixel mean and std (float32, a std of 0 replaced by 1),
+    labels (uint8), pixels (uint8)."""
+    sub = np.asarray(X).astype(np.float32)
+    mean, std = sub.mean(0), sub.std(0)
+    std[std == 0] = 1.0
+    return (mean.astype("<f4").tobytes() + std.astype("<f4").tobytes()
+            + np.asarray(y).astype(np.uint8).tobytes() + sub.astype(np.uint8).tobytes())
+
+
 def export_mnist_data(seed):
     """The 3,000-example training subset the MNIST fitness is computed on, as raw bytes:
     per-pixel mean and std (float32), labels (uint8), pixels (uint8). Same sampling as the
@@ -200,11 +259,7 @@ def export_mnist_data(seed):
 
     X, y = load_mnist_raw()
     idx = np.random.default_rng(seed).choice(len(X), size=3000, replace=False)
-    sub = X[idx].astype(np.float32)
-    mean, std = sub.mean(0), sub.std(0)
-    std[std == 0] = 1.0
-    path.write_bytes(mean.astype("<f4").tobytes() + std.astype("<f4").tobytes()
-                     + y[idx].astype(np.uint8).tobytes() + sub.astype(np.uint8).tobytes())
+    path.write_bytes(mnist_bytes(X[idx], y[idx]))
 
 
 def _check_weight_dim(dim):
@@ -228,25 +283,18 @@ def export_extras(task, algo, seed, name, d=None, rec=None):
     if dim != 48:
         hid = 16 if dim == 12704 else 4
         # int8 per individual and per layer; the browser reads one individual with a byte-range request
-        w1, w2 = pops[..., : 784 * hid], pops[..., 784 * hid :]
-        s1 = np.abs(w1).max(-1) / 127.0
-        s2 = np.abs(w2).max(-1) / 127.0
-        s1[s1 == 0] = 1.0
-        s2[s2 == 0] = 1.0
-        q = np.concatenate([np.round(w1 / s1[..., None]), np.round(w2 / s2[..., None])], -1).astype(np.int8)
+        data, wq = int8_weights(pops, hid)
         WEIGHTS.mkdir(exist_ok=True)
-        (WEIGHTS / f"{name}.w8.bin").write_bytes(q.reshape(-1, pops.shape[-1]).tobytes())
+        (WEIGHTS / f"{name}.w8.bin").write_bytes(data)
         files["weights_int8"] = f"{name}.w8.bin"
         extras["hid"] = hid
-        extras["wq"] = [round(float(v), 7) if v >= 1e-3 else float(f"{v:.7g}") for v in np.stack([s1, s2], -1).ravel()]
+        extras["wq"] = wq
         export_mnist_data(seed)
         if (OUT / f"mnist_data_{seed}.bin").exists():
             files["mnist"] = f"mnist_data_{seed}.bin"
     if dim == 48:  # The 2D tasks use one scale for the run and an int16 file.
-        scale = float(np.abs(pops).max()) / 32767.0
-        if scale == 0:
-            scale = 1.0
-        (OUT / f"{name}.w.bin").write_bytes(np.round(pops.ravel() / scale).astype("<i2").tobytes())
+        data, scale = int16_weights(pops)
+        (OUT / f"{name}.w.bin").write_bytes(data)
         files["weights"] = f"{name}.w.bin"
         extras["wscale"] = scale
     if algo.startswith("ga"):
@@ -254,7 +302,7 @@ def export_extras(task, algo, seed, name, d=None, rec=None):
     dpath = OUT / f"data_{task}_{seed}.json"
     if dim == 48 and not dpath.exists():
         ds = np.load(RUNS / f"{task}_data_seed{seed}.npz")
-        dpath.write_text(json.dumps({"X": nn(ds["X"], 3), "y": ds["y"].astype(int).tolist()}, separators=(",", ":")))
+        dpath.write_text(dataset_json(ds["X"], ds["y"]))
     if dim == 48 and dpath.exists():
         files["dataset"] = dpath.name
     extras["files"] = files
@@ -266,15 +314,20 @@ def export_extras(task, algo, seed, name, d=None, rec=None):
     p.write_text(json.dumps(data, separators=(",", ":")))
 
 
-def fitness_rank(fit, direction="maximize"):
+def fitness_rank(fit, direction="maximize", ties="average"):
     """Rank of each fitness over the whole run, scaled to [0, 1], from 0 for the worst to 1
     for the best fitness according to the direction.
 
-    Equal fitness values receive the mean of the ranks they occupy, so the rank of an
-    individual does not depend on the storage order of the population.
+    With ties "average", equal fitness values receive the mean of the ranks they occupy, so the
+    rank of an individual does not depend on the storage order of the population. With ties
+    "ordinal" (data-v1), equal values are ordered by numpy.argsort.
     """
     fit = np.asarray(fit, dtype=float).ravel()
     better = fit if _sign(direction) > 0 else -fit
+    if ties == "ordinal":
+        return better.argsort().argsort() / max(fit.size - 1, 1)
+    if ties != "average":
+        raise ValueError(f"fitness rank ties must be average or ordinal, got {ties!r}")
     return (rankdata(better, method="average") - 1) / max(fit.size - 1, 1)
 
 
@@ -285,52 +338,67 @@ def _sign(direction):
 
 
 def build_one(task, algo, seed, rec=None, direction="maximize", record=RECORD, run=None):
-    """Run JSON of version 1.1.0 (docs/run-format.md) for one recorded run, without the side
-    files of export_extras. The recorded fitness is kept as it is; best_fitness and
-    fitness_rank follow the direction. run is the optional run block (see run_block)."""
+    """Run JSON of version 1.1.0 (docs/run-format.md) for one recorded run of the dissertation,
+    with the default parameters and without the side files of export_extras. The recorded
+    fitness is kept as it is; best_fitness and fitness_rank follow the direction. run is the
+    optional run block (see run_block)."""
     source = run_file(task, algo, seed)
     if rec is None:
         rec = np.load(source)
     pops, fit = rec["populations"].astype(float), rec["fitnesses"].astype(float)
     _check_weight_dim(pops.shape[-1])
-    z = core.joint_umap(pops, seed=UMAP_SEED)
-    hexpos = core.hex_declutter(z, MARKER_FRAC)
-    tr = core.collect_transitions(z, hexpos, GRID)
+    return build_run(pops, fit, task=task, algo=algo, seed=seed, source=source,
+                     params=parameters(pops.shape[0] - 1, seed), direction=direction, record=record, run=run)
+
+
+def build_run(pops, fit, *, task, algo, seed, source, params, direction="maximize", record=None, run=None,
+              manifest=None):
+    """Run JSON of version 1.1.0 for the populations pops (T x N x d) and fitnesses fit (T x N),
+    computed with the pipeline parameters params (see parameters) and recorded with them.
+    source is the recorded archive and manifest its run.json, both hashed in provenance."""
+    um, fd, st, fl, dec = (params[k] for k in ("umap", "field", "stability", "flow", "decimals"))
+    grid = fd["grid"]
+    z = core.joint_umap(pops, seed=um["random_state"], n_neighbors=um["n_neighbors"], min_dist=um["min_dist"],
+                        metric=um["metric"])
+    hexpos = core.hex_declutter(z, params["declutter"]["marker_frac"], params["declutter"]["density_neighbours"])
+    tr = core.collect_transitions(z, hexpos, grid)
     best = fit.max(axis=1) if _sign(direction) > 0 else fit.min(axis=1)
     # fitness rank over ALL individuals of the run, as in the dissertation
-    flat = fitness_rank(fit, direction)
-    params = parameters(z.shape[0] - 1, seed)
+    flat = fitness_rank(fit, direction, params["fitness_rank"]["ties"])
+    stability = {k: st[k] for k in ("min_window_transitions", "lower_percentile", "same_sign_fraction",
+                                    "angle_percentile", "max_angle_deg")}
     wins, flows, by_window = {}, {}, {}
-    for name, span in params["field"]["windows"].items():
+    for name, span in fd["windows"].items():
         if name == "rule":
             continue
         ts = list(range(*span))
-        f = core.window_field(tr, ts, GRID, min_cnt=MIN_COUNT, min_nt=MIN_TRANSITIONS, n_boot=N_BOOT, block=BLOCK,
-                              seed=params["stability"]["seed"])
-        wins[name] = field_json(f)
+        f = core.window_field(tr, ts, grid, min_cnt=fd["min_count"], min_nt=fd["min_transitions"],
+                              n_boot=st["n_boot"], block=st["block"], seed=st["seed"], **stability)
+        wins[name] = field_json(f, dec)
         by_window[name] = cell_counts(f.tier)
-        gx, gy, U, V, S, bw = core.smoothed_flow(tr, ts, hexpos, FLOW_N, GRID)
-        flows[name] = {"u": nn(U, DECIMALS["flow.fields.u"]), "v": nn(V, DECIMALS["flow.fields.v"]),
-                       "s": nn(S, DECIMALS["flow.fields.s"])}
-    md, spread, occ = core.summary_stats(z, tr, GRID)
-    k = DECIMALS["summary"]
+        gx, gy, U, V, S, bw = core.smoothed_flow(tr, ts, hexpos, fl["n"], fl["bandwidth_grid"],
+                                                 bandwidth_cells=fl["bandwidth_cells"])
+        flows[name] = {"u": nn(U, dec["flow.fields.u"]), "v": nn(V, dec["flow.fields.v"]),
+                       "s": nn(S, dec["flow.fields.s"])}
+    md, spread, occ = core.summary_stats(z, tr, grid)
+    k = dec["summary"]
     out = {
         "schema_version": SCHEMA_VERSION,
-        "task": task, "algo": algo, "seed": seed, "source": source.name,
-        "T": int(z.shape[0]), "N": int(z.shape[1]), "grid": GRID,
-        "z": nn(z, DECIMALS["z"]), "hex": nn(hexpos, DECIMALS["hex"]),
-        "fitness_rank": [round(float(x), DECIMALS["fitness_rank"]) for x in flat],
-        "best_fitness": nn(best, DECIMALS["best_fitness"]), "mean_fitness": nn(fit.mean(1), DECIMALS["mean_fitness"]),
-        "xc": nn(0.5 * (tr.edges_x[:-1] + tr.edges_x[1:]), DECIMALS["xc"]),
-        "yc": nn(0.5 * (tr.edges_y[:-1] + tr.edges_y[1:]), DECIMALS["yc"]),
-        "edges_x": nn(tr.edges_x, DECIMALS["edges_x"]), "edges_y": nn(tr.edges_y, DECIMALS["edges_y"]),
+        "task": task, "algo": algo, "seed": seed, "source": Path(source).name,
+        "T": int(z.shape[0]), "N": int(z.shape[1]), "grid": grid,
+        "z": nn(z, dec["z"]), "hex": nn(hexpos, dec["hex"]),
+        "fitness_rank": [round(float(x), dec["fitness_rank"]) for x in flat],
+        "best_fitness": nn(best, dec["best_fitness"]), "mean_fitness": nn(fit.mean(1), dec["mean_fitness"]),
+        "xc": nn(0.5 * (tr.edges_x[:-1] + tr.edges_x[1:]), dec["xc"]),
+        "yc": nn(0.5 * (tr.edges_y[:-1] + tr.edges_y[1:]), dec["yc"]),
+        "edges_x": nn(tr.edges_x, dec["edges_x"]), "edges_y": nn(tr.edges_y, dec["edges_y"]),
         "windows": wins,
-        "flow": {"n": FLOW_N, "gx": nn(gx, DECIMALS["flow.gx"]), "gy": nn(gy, DECIMALS["flow.gy"]),
-                 "bandwidth": round(float(bw), DECIMALS["flow.bandwidth"]), "fields": flows},
+        "flow": {"n": fl["n"], "gx": nn(gx, dec["flow.gx"]), "gy": nn(gy, dec["flow.gy"]),
+                 "bandwidth": round(float(bw), dec["flow.bandwidth"]), "fields": flows},
         "summary": {"mean_displacement": round(md, k), "spread": round(spread, k), "occupied": round(occ, k),
                     **by_window["all"], "by_window": by_window},
         "parameters": params,
-        "provenance": provenance(source, record),
+        "provenance": provenance(source, record, manifest),
     }
     if run is not None:
         out["run"] = run

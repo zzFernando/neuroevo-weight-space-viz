@@ -113,7 +113,7 @@ def test_build_one_fitness_rank(monkeypatch, tmp_path):
     pops = rng.normal(0.0, 1.0, size=(5, 4, 48)).astype(np.float32)
     fit = np.array([[19, 0, 6, 2], [10, 3, 15, 9], [4, 12, 7, 13], [14, 1, 16, 8], [11, 18, 5, 17]])
     np.savez(runs / "moons_cma_es_seed0.npz", populations=pops, fitnesses=fit)
-    monkeypatch.setattr(build_data.core, "joint_umap", lambda w, seed=42: w[..., :2])
+    monkeypatch.setattr(build_data.core, "joint_umap", lambda w, **kw: w[..., :2])
 
     d = build_data.build_one("moons", "cma", 0)
     assert d["fitness_rank"] == [round(rank / 19, 3) for rank in fit.ravel()]
@@ -136,7 +136,7 @@ def test_build_one_seeds_the_bootstrap_with_the_dissertation_state(monkeypatch, 
     _, _, runs = _patch_paths(monkeypatch, tmp_path)
     pops = np.random.default_rng(2).normal(0.0, 1.0, size=(7, 4, 48)).astype(np.float32)
     np.savez(runs / "moons_cma_es_seed123.npz", populations=pops, fitnesses=np.zeros((7, 4)))
-    monkeypatch.setattr(build_data.core, "joint_umap", lambda w, seed=42: w[..., :2])
+    monkeypatch.setattr(build_data.core, "joint_umap", lambda w, **kw: w[..., :2])
     seeds = []
     window_field = build_data.core.window_field
 
@@ -208,7 +208,7 @@ def _synthetic_build(monkeypatch, tmp_path, direction="maximize", run=None):
              parent_index=np.vstack([-np.ones((1, N), int), rng.integers(0, N, size=(T - 1, N))]))
     np.savez(runs / "moons_data_seed7.npz", X=rng.normal(size=(4, 2)), y=np.array([0, 1, 0, 1]))
     monkeypatch.setattr(build_data.core, "joint_umap",
-                        lambda w, seed=42: (w[..., :2] * np.float32(1.37)).astype(np.float32))
+                        lambda w, **kw: (w[..., :2] * np.float32(1.37)).astype(np.float32))
     d = build_data.build_one("moons", "ga", 7, direction=direction, run=run)
     build_data.export_extras("moons", "ga", 7, "moons_ga_7", d)
     return json.loads(json.dumps(d)), pops, fit, out
@@ -227,7 +227,7 @@ def _run_block(direction):
 
 @pytest.mark.parametrize("direction", ["maximize", "minimize"])
 def test_build_writes_a_valid_version_1_1_file(monkeypatch, tmp_path, direction):
-    from test_run_schema import _validate
+    from neuroevo_field import validate_output as _validate
 
     run = _run_block(direction)[0] if direction == "minimize" else None
     d, _, fit, out = _synthetic_build(monkeypatch, tmp_path, direction, run)

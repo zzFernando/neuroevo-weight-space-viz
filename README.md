@@ -156,6 +156,28 @@ exports to be present.
   [zzfernando/neuroevo-vis-weights](https://huggingface.co/datasets/zzfernando/neuroevo-vis-weights),
   read at a fixed commit (docs/deploy.md).
 
+### Your own run
+
+`neuroevo-field` computes the field of a run recorded outside the dissertation with the same
+pipeline and the same output code as `build_data.py`. The run is a folder with a `run.json`
+manifest and an NPZ archive of the populations and fitnesses (docs/run-format.md, Section 2):
+
+```bash
+# pixi runs tasks from the repository root: give paths relative to it, or absolute paths
+pixi run neuroevo-field validate path/to/run            # rules V1 to V23 and W1 to W5
+pixi run neuroevo-field build path/to/run --out out/    # writes out/<id>.json and its side files
+```
+
+Outside pixi, `pip install -e .` in this checkout installs the same command from
+`pyproject.toml`. The installation must be editable, because the tool reads
+`schema/run.schema.json` and the git metadata of the provenance block from the checkout; the
+package is not published on PyPI. `validate` prints every error and warning and exits with
+status 1 when there is an error. `build` validates the run first, computes the field with the
+dissertation defaults unless the manifest overrides a parameter, checks its output against the
+schema and the invariants of the specification, and writes nothing if either check fails. The
+output records every parameter used. Each run has its own joint UMAP, so the maps of two runs
+are not comparable.
+
 ## Release and deploy
 
 Each pull request that touches the viewer gets a preview URL. A merge into `main` that

@@ -22,12 +22,13 @@ from scipy.spatial.distance import cdist
 BOOTSTRAP_RANDOM_STATE = 20260714
 
 
-def joint_umap(weights: np.ndarray, seed: int = 42) -> np.ndarray:
+def joint_umap(weights: np.ndarray, seed: int = 42, n_neighbors: int = 15, min_dist: float = 0.1,
+               metric: str = "euclidean") -> np.ndarray:
     """One UMAP fitted to every individual of every generation (raw weights)."""
     import umap
 
     T, N, d = weights.shape
-    z = umap.UMAP(n_neighbors=15, min_dist=0.1, metric="euclidean",
+    z = umap.UMAP(n_neighbors=n_neighbors, min_dist=min_dist, metric=metric,
                   random_state=int(seed)).fit_transform(weights.reshape(T * N, d))
     return z.reshape(T, N, 2)
 
@@ -45,7 +46,7 @@ def ot_pairs(src: np.ndarray, tgt: np.ndarray):
 
 
 # ---------------------------------------------------------------- decluttering
-def _hex_lattice(pts: np.ndarray, marker_frac: float):
+def _hex_lattice(pts: np.ndarray, marker_frac: float, density_neighbours: int = 12):
     """Sites of the decluttering lattice (x, y in row-major order) and the processing
     order of the anchors (densest neighbourhood first, coordinate tie-break)."""
     from scipy.spatial import cKDTree
@@ -63,15 +64,16 @@ def _hex_lattice(pts: np.ndarray, marker_frac: float):
     nx, ny = len(xs), len(ys)
     fx = (xs[None, :] + (np.arange(ny)[:, None] % 2) * step / 2).ravel()
     fy = np.repeat(ys[:, None], nx, axis=1).ravel()
-    radius = cKDTree(pts).query(pts, k=min(12, len(pts)))[0][:, -1]
+    radius = cKDTree(pts).query(pts, k=min(density_neighbours, len(pts)))[0][:, -1]
     order = np.lexsort((pts[:, 1], pts[:, 0], radius))
     return fx, fy, order
 
 
-def hex_declutter(z: np.ndarray, marker_frac: float = 0.0105):
+def hex_declutter(z: np.ndarray, marker_frac: float = 0.0105, density_neighbours: int = 12):
     """Presentation-only hexagonal decluttering of all T*N projected points.
 
-    Anchors with the densest neighbourhood (radius containing the 12 nearest anchors)
+    Anchors with the densest neighbourhood (radius containing the density_neighbours = 12
+    nearest anchors)
     are processed first; each takes the free site of a regular hexagonal lattice that is
     nearest to it given the sites already taken (ties go to the first site in row-major
     order). The assignment is greedy, not a globally optimal matching.
@@ -84,7 +86,7 @@ def hex_declutter(z: np.ndarray, marker_frac: float = 0.0105):
     pts = z.reshape(-1, 2)
     if float((pts.max(0) - pts.min(0)).max()) == 0:
         return z.copy()
-    fx, fy, order = _hex_lattice(pts, marker_frac)
+    fx, fy, order = _hex_lattice(pts, marker_frac, density_neighbours)
     free = np.ones(fx.size, dtype=bool)
     out = np.zeros_like(pts)
     for idx in order:
@@ -157,12 +159,15 @@ def _cell_arrays(tr: Transitions, ts, grid: int):
     return su, sv, cnt, nt, ru, rv, mc, per_t
 
 
-def stable_cells(per_t, eligible, n_boot: int = 500, block: int = 5, seed: int = 0):
+def stable_cells(per_t, eligible, n_boot: int = 500, block: int = 5, seed: int = 0,
+                 lower_percentile: float = 2.5, same_sign_fraction: float = 0.95,
+                 angle_percentile: float = 95, max_angle_deg: float = 45.0):
     """Stability of eligible cell vectors under a circular block bootstrap of the
     transitions (blocks of 5, 500 resamples; all segments of a transition stay together).
     Stable: 2.5th percentile of the projection on the observed direction is positive,
     >= 95% of bootstrap vectors lie in the same half-plane, and the 95th percentile of
-    the angular deviation is <= 45 degrees.
+    the angular deviation is <= 45 degrees. These four thresholds are the keyword arguments
+    lower_percentile, same_sign_fraction, angle_percentile and max_angle_deg.
 
     A resample in which the cell receives no segment has no mean vector; it is left out of
     all three statistics, so the 95% fraction is taken over the non-empty resamples. A
@@ -191,11 +196,11 @@ def stable_cells(per_t, eligible, n_boot: int = 500, block: int = 5, seed: int =
     cosang = proj / np.hypot(bu, bv)
     ang = np.degrees(np.arccos(np.clip(cosang, -1, 1)))
     ok = np.isfinite(proj)
-    lower = np.nanpercentile(np.where(ok, proj, np.nan), 2.5, axis=0)
+    lower = np.nanpercentile(np.where(ok, proj, np.nan), lower_percentile, axis=0)
     same = np.nanmean(np.where(ok, proj > 0, np.nan), axis=0)
-    a95 = np.nanpercentile(np.where(ok, ang, np.nan), 95, axis=0)
+    a95 = np.nanpercentile(np.where(ok, ang, np.nan), angle_percentile, axis=0)
     out = np.zeros_like(eligible, dtype=bool)
-    out[eligible] = (lower > 0) & (same >= 0.95) & (a95 <= 45.0)
+    out[eligible] = (lower > 0) & (same >= same_sign_fraction) & (a95 <= max_angle_deg)
     return out
 
 
@@ -208,12 +213,16 @@ def window_field(
     n_boot: int | None = None,
     block: int | None = None,
     seed: int | None = None,
+    min_window_transitions: int = 5,
+    **stability,
 ) -> Field:
     """Cell field of the transitions ts. count, n_trans and the mean (u, v) use every
     displacement; disp = 1 - R uses only the displacements of non-zero length, since a
     zero displacement has no direction. Eligible: count >= min_cnt and n_trans >= min_nt.
     Stable: see stable_cells, whose bootstrap generator is default_rng(seed), with seed 0
-    unless one is given (build_data passes BOOTSTRAP_RANDOM_STATE + run seed)."""
+    unless one is given (build_data passes BOOTSTRAP_RANDOM_STATE + run seed). The stability
+    test runs only in windows of at least min_window_transitions transitions; further keyword
+    arguments are the thresholds of stable_cells."""
     su, sv, cnt, nt, ru, rv, mc, per_t = _cell_arrays(tr, ts, grid)
     with np.errstate(invalid="ignore", divide="ignore"):
         u = np.where(cnt > 0, su / cnt, np.nan)
@@ -222,15 +231,16 @@ def window_field(
     eligible = (cnt >= min_cnt) & (nt >= min_nt)
     boot_kw = {k: v for k, v in (("n_boot", n_boot), ("block", block), ("seed", seed)) if v is not None}
     stable = (
-        stable_cells(per_t, eligible, **boot_kw)
-        if eligible.any() and len(ts) >= 5  # minimum window length, independent of min_nt
+        stable_cells(per_t, eligible, **boot_kw, **stability)
+        if eligible.any() and len(ts) >= min_window_transitions  # minimum window length, independent of min_nt
         else np.zeros_like(eligible)
     )
     tier = np.where(stable, 3, np.where(eligible, 2, np.where(cnt > 0, 1, 0)))
     return Field(cnt, nt, u, v, 1.0 - R, tier)
 
 
-def smoothed_flow(tr: Transitions, ts, hexpos: np.ndarray, n: int = 32, grid: int = 22):
+def smoothed_flow(tr: Transitions, ts, hexpos: np.ndarray, n: int = 32, grid: int = 22,
+                  bandwidth_cells: float = 1.35):
     """Support-weighted Gaussian kernel average of the original-coordinate OT
     displacements around the midpoints of the matched hexagon positions.
 
@@ -238,8 +248,8 @@ def smoothed_flow(tr: Transitions, ts, hexpos: np.ndarray, n: int = 32, grid: in
     (beyond-fitness-curves src/visualizations/decluttering.py), the OT pairs and the
     displacements come from the UMAP coordinates, while the kernel is anchored at the
     midpoints of the paired display (decluttered) positions, which differ from the
-    midpoints in the UMAP coordinates. The kernel is isotropic: its bandwidth is 1.35
-    times the mean of the two cell sides of a grid x grid grid over the extent of the
+    midpoints in the UMAP coordinates. The kernel is isotropic: its bandwidth is
+    bandwidth_cells = 1.35 times the mean of the two cell sides of a grid x grid grid over the extent of the
     display coordinates, so in an elongated map it covers more cells of that grid along
     the shorter axis than along the longer one.
 
@@ -255,7 +265,7 @@ def smoothed_flow(tr: Transitions, ts, hexpos: np.ndarray, n: int = 32, grid: in
     lo, hi = pts.min(0), pts.max(0)
     ex = np.linspace(lo[0], hi[0], grid + 1)
     ey = np.linspace(lo[1], hi[1], grid + 1)
-    bw = 1.35 * 0.5 * (float(np.mean(np.diff(ex))) + float(np.mean(np.diff(ey))))
+    bw = bandwidth_cells * 0.5 * (float(np.mean(np.diff(ex))) + float(np.mean(np.diff(ey))))
     gx = np.linspace(lo[0], hi[0], n); gy = np.linspace(lo[1], hi[1], n)
     if bw == 0:
         return gx, gy, np.zeros((n, n)), np.zeros((n, n)), np.zeros((n, n)), bw
