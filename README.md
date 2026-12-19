@@ -81,6 +81,16 @@ Each page view is one recorded run (task, algorithm, seed):
   side file is missing are hidden with a message naming the cause, and the best and worst
   individuals follow `run.fitness.direction`. Closing the local run returns to the
   published runs.
+- **Link to a view:** the fragment of the URL records the run, the generation, the period,
+  the colour, the markers, the field background, the streamlines, the arrow scale, the
+  panel shown below lg, the selected individual and the pinned cell, for example
+  `#run=moons_ga_7&gen=12&period=early&ind=10.4&cell=5.9` (individuals, columns and rows
+  numbered from 1, generations from 0). Opening the link restores that view; a value that
+  is invalid or outside the run is ignored and its default is used. The URL is replaced
+  as the view changes, without new history entries, and the Copy link control copies it.
+  The language and the theme are not part of the link. A run opened from disk cannot be
+  linked: its link carries `run=local` and the rest of the view, which is applied when a
+  run is next opened from disk.
 
 Reading limits: the field is a regional, retrospective summary under the chosen
 projection and cost. It does not say who descends from whom, and arrows are not

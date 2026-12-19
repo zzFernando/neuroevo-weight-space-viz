@@ -18,6 +18,7 @@
   import Detail from "./lib/Detail.svelte";
   import Seg from "./lib/Seg.svelte";
   import { readMnist, dequantize } from "./lib/mnist.js";
+  import { checkAgainstRun, decodeView, encodeView } from "./lib/permalink.js";
   import { detectFeatures, droppedFiles, extremeOf, MNIST_BYTES, openRunFiles, sideFileNames, validDataset } from "./lib/runfile.js";
   import schema from "../../schema/run.schema.json";
   const WB = import.meta.env.VITE_WEIGHTS_BASE || "weights/";
@@ -34,9 +35,18 @@
 
   let lang = $state(initialLanguage());
   let dark = $state(document.documentElement.classList.contains("dark"));
-  let task = $state("moons"), algo = $state("ga"), seed = $state("42");
-  let commonArrowScale = $state(false), referenceLength = $state(0);
-  let color = $state("gen"), win = $state("all"), markers = $state("hex"), flow = $state(true), shade = $state("occ");
+  // A link to a view (permalink.js) sets the run and the display options at once; its generation,
+  // individual and cell wait for the run (`linked`), against which they are checked. The language
+  // and the theme are preferences of the reader and are not part of the link.
+  const link = decodeView(location.hash);
+  // the run-dependent part of the link, applied to the first run loaded: the published run of the
+  // link, or for a link made with a run opened from disk (run=local) the first run opened from disk
+  let linked = link.local || link.gen !== undefined || link.sel || link.pin ? link : null;
+  // shown in the run controls until a run is opened from disk
+  let linkedLocal = $state(!!link.local);
+  let task = $state(link.run?.task ?? "moons"), algo = $state(link.run?.algo ?? "ga"), seed = $state(link.run?.seed ?? "42");
+  let commonArrowScale = $state(link.commonArrowScale ?? false), referenceLength = $state(0);
+  let color = $state(link.color ?? "gen"), win = $state(link.win ?? "all"), markers = $state(link.markers ?? "hex"), flow = $state(link.flow ?? true), shade = $state(link.shade ?? "occ");
   let gen = $state(0), playing = $state(false), speed = $state("1");
   let D = $state(null), status = $state("loading"), hover = $state(null), tip = $state(null);
   let sel = $state(null), wbuf = $state(null), dataset = $state(null), mapGeo = null, wmn = $state(null), wmnFor = $state(""), wfail = $state(false);
@@ -63,6 +73,7 @@
       return;
     }
     playing = false;
+    if (linked && !linked.local) linked = null;  // a link to a published run does not apply here
     localKey = `local${++localCount}`;
     local = opened;
     controlsOpen = false;
@@ -116,7 +127,7 @@
   });
   // Below lg one panel, the joint map or the displacement field, takes the space under the run
   // summary; a switch selects it. The selection and an inspected cell are kept across switches.
-  let panel = $state("map");
+  let panel = $state(link.panel ?? "map");
   const shows = (p) => wide || panel === p;
   // the panel shown is scrolled to the top so that it stays in view above the half-height sheet
   function openControls() {
@@ -234,17 +245,61 @@
   $effect(() => {
     if (local) {
       const d = local.data;
-      untrack(() => { gen = D ? Math.min(gen, d.T - 1) : d.T - 1; D = d; status = "ok"; });
+      untrack(() => { gen = D ? Math.min(gen, d.T - 1) : d.T - 1; D = d; status = "ok"; restoreLinked(d, true); });
       return;
     }
     const id = `${task}_${algo}_${seed}`;
     status = "loading";
     const request = new AbortController(), { signal } = request;
     get(`data/${id}.json`, { signal }).then((r) => r.json()).then((d) => {
-      if (!signal.aborted) { gen = D ? Math.min(gen, d.T - 1) : d.T - 1; D = d; status = "ok"; }
+      if (!signal.aborted) { gen = D ? Math.min(gen, d.T - 1) : d.T - 1; D = d; status = "ok"; restoreLinked(d, false); }
     }).catch(() => { if (!signal.aborted) status = "error"; });
     return () => request.abort();
   });
+
+  // The generation, individual and cell of the link, once its run is loaded: only those that fit
+  // the run are applied. A link to a published run applies to the first run loaded, which is that
+  // run; a link made with a run opened from disk waits for the first run opened from disk.
+  function restoreLinked(run, fromDisk) {
+    if (!linked || !!linked.local !== fromDisk) return;
+    const fit = checkAgainstRun(linked, run);
+    linked = null; linkedLocal = false;
+    if (fit.sel) sel = fit.sel;
+    gen = fit.gen ?? fit.sel?.g ?? gen;
+    if (fit.pin) pin = fit.pin;
+  }
+  // The URL follows the view with history.replaceState, which adds no history entry. It is written
+  // once the view has settled (not while playing, and after a pause while scrubbing), so that a
+  // browser that limits the rate of these calls is never reached; and only once the run of the
+  // link is loaded, so that a link being opened is not overwritten.
+  const viewHash = $derived(encodeView({
+    run: local ? null : { task, algo, seed }, gen: D ? gen : undefined,
+    color, win, markers, shade, flow, commonArrowScale, panel, sel, pin,
+  }));
+  const linkUrl = () => { const u = new URL(location.href); u.hash = viewHash; return u.href; };
+  $effect(() => {
+    viewHash;
+    if (playing || !D || status !== "ok" || (linked && !linked.local)) return;
+    const id = setTimeout(() => { try { history.replaceState(history.state, "", linkUrl()); } catch {} }, 300);
+    return () => clearTimeout(id);
+  });
+  // a fragment edited by hand in the address bar is a new link
+  onMount(() => {
+    const reload = () => location.reload();
+    addEventListener("hashchange", reload);
+    return () => removeEventListener("hashchange", reload);
+  });
+  let copyMsg = $state("");
+  async function copyLink() {
+    // the same text twice is announced again
+    copyMsg = "";
+    const url = linkUrl();
+    try { history.replaceState(history.state, "", url); } catch {}
+    let copied = false;
+    try { await navigator.clipboard.writeText(url); copied = true; } catch {}
+    copyMsg = copied ? (local ? t.link.copiedLocal : t.link.copied) : t.link.failed;
+  }
+  $effect(() => { viewHash; untrack(() => { if (copyMsg) copyMsg = ""; }); });
 
   const bg = $derived(dark ? "#0c1016" : "#fbfaf7");
   // each canvas is redrawn only when one of its own inputs changes
@@ -473,7 +528,7 @@
     {#if wide}
       <!-- sidebar: kept in view above the generation bar; it scrolls on its own when taller -->
       <aside class="sidebar card p-4 space-y-4 h-fit overflow-y-auto" aria-label={t.controls}>
-        <RunControls {t} {D} grouped {local} {opening} {openError} onopenfiles={openFiles} oncloselocal={closeLocal} bind:task bind:algo bind:seed bind:color bind:win bind:markers bind:shade bind:flow bind:commonArrowScale />
+        <RunControls {t} {D} grouped {local} {opening} {openError} onopenfiles={openFiles} oncloselocal={closeLocal} oncopylink={copyLink} {copyMsg} {linkedLocal} bind:task bind:algo bind:seed bind:color bind:win bind:markers bind:shade bind:flow bind:commonArrowScale />
       </aside>
     {:else}
       <!-- below lg: a button that summarises the run and opens the controls in a sheet -->
@@ -483,7 +538,7 @@
       </button>
       <Sheet bind:open={controlsOpen} opener={controlsButton} title={t.controls} closeLabel={t.close} height="50dvh">
         <div class="space-y-5">
-          <RunControls {t} {D} {local} {opening} {openError} onopenfiles={openFiles} oncloselocal={closeLocal} bind:task bind:algo bind:seed bind:color bind:win bind:markers bind:shade bind:flow bind:commonArrowScale />
+          <RunControls {t} {D} {local} {opening} {openError} onopenfiles={openFiles} oncloselocal={closeLocal} oncopylink={copyLink} {copyMsg} {linkedLocal} bind:task bind:algo bind:seed bind:color bind:win bind:markers bind:shade bind:flow bind:commonArrowScale />
         </div>
       </Sheet>
     {/if}

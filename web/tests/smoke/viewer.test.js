@@ -8,6 +8,7 @@ import { PNG } from "pngjs";
 import { preview } from "vite";
 import { bounds, mapPad, mapper } from "../../src/lib/draw.js";
 import { T } from "../../src/lib/i18n.js";
+import { encodeView } from "../../src/lib/permalink.js";
 
 const labels = T.en;
 const weightsBase = process.env.VITE_WEIGHTS_BASE;
@@ -179,6 +180,22 @@ async function checkPinned(page, run, k, win) {
   assert.deepEqual(highlighted, Array(5).fill(periods.indexOf(win) + 1), "Highlight the column of the current period");
   await region.getByText(labels.pin.note, { exact: true }).waitFor();
   return region;
+}
+
+// Opens the viewer at a link to a view (permalink.js) and waits for the run of the link.
+async function openLink(page, id, fragment) {
+  const [run, document] = await Promise.all([readRun(page, id), page.goto(`${origin}/#${fragment}`)]);
+  assert.equal(document.status(), 200, "Load the viewer from Vite preview");
+  await page.getByRole("heading", { name: labels.title, exact: true }).waitFor({ timeout });
+  return run;
+}
+
+// The checked state of the display controls, as the run controls show them.
+async function checkControls(controls, expected) {
+  for (const [name, checked] of expected) {
+    const control = typeof name === "string" ? controls.getByRole("radio", { name, exact: true }) : controls.getByRole("checkbox", { name });
+    assert.equal(await control.isChecked(), checked, `${name} ${checked ? "checked" : "unchecked"}`);
+  }
 }
 
 // a cell with data early and in the middle, with a different evidence tier in each; in the
@@ -477,6 +494,30 @@ if (!updateDesktop) {
     }),
   );
 
+  test("desktop: a link made with a run opened from disk says so and applies its view to the run opened next", () =>
+    withProfile(profiles[0], async (page) => {
+      await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+      const published = await openLink(page, "moons_ga_42", "run=local&gen=2&period=middle&ind=2.2&cell=1.1");
+      const controls = await runControls(page, false, "click");
+      await controls.getByText(labels.link.linkedLocal, { exact: true }).waitFor({ timeout });
+      // the generation and the individual of the link are not applied to the published run
+      await page.waitForFunction((g) => document.querySelector('input[type="range"]')?.value === g, String(published.T - 1), { timeout });
+      assert.equal(await page.locator("dialog.detail-sheet[open]").count(), 0, "No individual selected in the published run");
+      await checkControls(controls, [[labels.windows.middle, true]]);
+      await controls.locator('input[data-open="files"]').setInputFiles(["synthetic_ga_0.json", "synthetic_ga_0.w.bin"].map((n) => fileURLToPath(new URL(n, localRun))));
+      await page.locator("dialog.detail-sheet").getByRole("heading", { name: labels.sel.individual(1, 2), exact: true }).waitFor({ timeout });
+      assert.equal(await page.getByRole("slider", { name: labels.generationLabel }).inputValue(), "2");
+      assert.equal(await controls.getByText(labels.link.linkedLocal, { exact: true }).count(), 0, "The note leaves once the run is opened");
+      await controls.getByText(labels.link.localNote, { exact: true }).waitFor();
+      await page.waitForURL((url) => new URLSearchParams(url.hash.slice(1)).get("run") === "local", { timeout });
+      await controls.getByRole("button", { name: labels.link.copy, exact: true }).click();
+      await controls.getByRole("status").getByText(labels.link.copiedLocal, { exact: true }).waitFor({ timeout });
+      const copied = await page.evaluate(() => navigator.clipboard.readText());
+      assert.equal(copied, page.url(), "Copy the URL of the view");
+      assert.match(copied, /#run=local&gen=2&.*period=middle&.*ind=2\.2/);
+    }),
+  );
+
   test("desktop: a malformed dataset side file hides the decision map and leaves the viewer usable", () =>
     withProfile(profiles[0], async (page) => {
       await openViewer(page);
@@ -550,6 +591,80 @@ if (!updateDesktop) {
         const [published] = await Promise.all([readRun(page, "moons_ga_42"), local.getByRole("button", { name: labels.local.close, exact: true })[action]()]);
         assert.equal(published.task, "moons");
         await (phone ? controlsSheet(page) : page).getByRole("radio", { name: labels.tasks.moons, exact: true }).waitFor({ timeout });
+        if (phone) await controlsSheet(page).getByRole("button", { name: labels.close, exact: true })[action]();
+      }),
+    );
+
+    test(`${profile.name}: a link restores the view and the URL follows it without new history entries`, () =>
+      withProfile(profile, async (page) => {
+        const run = JSON.parse(await readFile(new URL("../../../site/data/moons_ga_7.json", import.meta.url), "utf8"));
+        const k = comparableCell(run), cell = { ix: k % run.grid, iy: Math.floor(k / run.grid) };
+        const sel = { g: 10, i: 3 }, gen = 12;
+        const view = {
+          run: { task: "moons", algo: "ga", seed: "7" }, gen, color: "fit", win: "early", markers: "orig", shade: "disp",
+          flow: false, commonArrowScale: true, panel: phone ? "field" : "map", sel, pin: cell,
+        };
+        const fragment = encodeView(view);
+        await openLink(page, "moons_ga_7", fragment);
+        const slider = page.getByRole("slider", { name: labels.generationLabel });
+        await page.waitForFunction((g) => document.querySelector('input[type="range"]')?.value === g, String(gen), { timeout });
+        await page.locator("dialog.detail-sheet").getByRole("heading", { name: labels.sel.individual(sel.i, sel.g), exact: true }).waitFor({ state: "attached", timeout });
+        if (phone) {
+          const panel = page.getByRole("radiogroup", { name: labels.panel, exact: true });
+          assert.equal(await panel.getByRole("radio", { name: labels.field, exact: true }).isChecked(), true, "Show the field panel");
+        }
+        await checkPinned(page, run, k, "early");
+        const controls = await runControls(page, phone, action);
+        await checkControls(controls, [
+          [labels.tasks.moons, true], [labels.algos.ga, true], ["7", true], [labels.colors.fit, true], [labels.windows.early, true],
+          [labels.markersOpt.orig, true], [labels.shades.disp, true], [new RegExp(`^${labels.flow}`), false], [new RegExp(`^${labels.commonArrowScale}`), true],
+        ]);
+        assert.equal(new URL(page.url()).hash, `#${fragment}`, "Keep the link of the view");
+        // a change of the view replaces the URL: the history does not grow
+        const entries = await page.evaluate(() => history.length);
+        await controls.getByRole("radio", { name: labels.windows.late, exact: true })[action]();
+        await page.waitForURL((url) => url.hash === `#${encodeView({ ...view, win: "late" })}`, { timeout });
+        // copying the link announces it politely
+        await controls.getByRole("button", { name: labels.link.copy, exact: true })[action]();
+        await controls.getByRole("status").getByText(/^(Link copied\.|The link could not be copied\.)/).waitFor({ timeout });
+        if (phone) {
+          await controlsSheet(page).getByRole("button", { name: labels.close, exact: true })[action]();
+          await controlsSheet(page).waitFor({ state: "hidden", timeout });
+        }
+        // playing writes the URL once, when it stops, and not on every generation
+        await page.evaluate(() => {
+          const replace = history.replaceState.bind(history);
+          window.__replaced = 0;
+          history.replaceState = (...args) => { window.__replaced++; return replace(...args); };
+        });
+        await slider.focus();
+        await page.keyboard.press("Home");
+        await page.getByRole("button", { name: labels.play, exact: true })[action]();
+        await page.waitForTimeout(1200);
+        await page.getByRole("button", { name: labels.pause, exact: true })[action]();
+        const played = Number(await slider.inputValue());
+        assert.ok(played > 3, `Playback advanced (${played})`);
+        await page.waitForURL((url) => new URLSearchParams(url.hash.slice(1)).get("gen") === String(played), { timeout });
+        const replaced = await page.evaluate(() => window.__replaced);
+        assert.ok(replaced <= 3, `Replace the URL a few times, not once per generation (${replaced} times for ${played} generations)`);
+        assert.equal(await page.evaluate(() => history.length), entries, "No history entry added");
+      }),
+    );
+
+    test(`${profile.name}: a link with invalid values falls back to the defaults`, () =>
+      withProfile(profile, async (page) => {
+        const run = await openLink(page, "moons_ga_42", "run=moons_cma_9&gen=99999&period=nope&color=&flow=2&ind=9.999&cell=0.5&panel=both&markers=orig");
+        await waitForPaint(canvasAfterHeading(page, labels.map));
+        await page.waitForFunction((g) => document.querySelector('input[type="range"]')?.value === g, String(run.T - 1), { timeout });
+        assert.equal(await page.locator("dialog.detail-sheet[open]").count(), 0, "No individual selected");
+        assert.equal(await page.getByRole("region", { name: labels.pin.region, exact: true }).count(), 0, "No cell pinned");
+        // the valid value of the link is kept
+        await page.waitForURL((url) => url.hash === `#${encodeView({
+          run: { task: "moons", algo: "ga", seed: "42" }, gen: run.T - 1, color: "gen", win: "all", markers: "orig", shade: "occ",
+          flow: true, commonArrowScale: false, panel: "map", sel: null, pin: null,
+        })}`, { timeout });
+        const controls = await runControls(page, phone, action);
+        await checkControls(controls, [["42", true], [labels.colors.gen, true], [labels.windows.all, true], [labels.markersOpt.orig, true]]);
         if (phone) await controlsSheet(page).getByRole("button", { name: labels.close, exact: true })[action]();
       }),
     );

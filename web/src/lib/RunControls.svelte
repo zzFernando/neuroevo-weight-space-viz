@@ -7,9 +7,12 @@
   import { hiddenNotes, runVersion } from "./runfile.js";
 
   // local: the run opened from disk (App.svelte), which replaces the task, algorithm and seed until
-  // it is closed; openError: why the last files could not be opened
+  // it is closed; openError: why the last files could not be opened; copyMsg: the result of the
+  // last copy of the link, announced politely; linkedLocal: the page was opened from a link made
+  // with a run opened from disk
   let {
     t, D, grouped = false, local = null, opening = false, openError = null, onopenfiles, oncloselocal,
+    oncopylink, copyMsg = "", linkedLocal = false,
     task = $bindable(), algo = $bindable(), seed = $bindable(),
     color = $bindable(), win = $bindable(), markers = $bindable(), shade = $bindable(), flow = $bindable(), commonArrowScale = $bindable(),
   } = $props();
@@ -99,3 +102,10 @@
   <input type="checkbox" bind:checked={commonArrowScale} class="peer sr-only" />
   <span class="track relative h-6 w-11 shrink-0 rounded-full transition" style="background:{commonArrowScale ? 'var(--color-teal)' : 'var(--line)'}"><i class="absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white transition" style="transform:translateX({commonArrowScale ? 20 : 0}px)"></i></span>
 </label>
+
+<div class="copy-link space-y-1.5">
+  <button type="button" class="card min-h-11 lg:min-h-9 px-3 py-1.5 text-sm" onclick={oncopylink}>{t.link.copy}</button>
+  {#if local}<p class="text-xs muted leading-snug">{t.link.localNote}</p>{/if}
+  {#if linkedLocal && !local}<p class="text-xs muted leading-snug">{t.link.linkedLocal}</p>{/if}
+  <p class="text-xs leading-snug" role="status" aria-live="polite">{copyMsg}</p>
+</div>

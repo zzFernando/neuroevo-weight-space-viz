@@ -117,6 +117,14 @@ export const T = {
       unreadable: (files) => `${files.length > 1 ? "Os arquivos auxiliares" : "O arquivo auxiliar"} ${files.join(", ")} não ${files.length > 1 ? "puderam" : "pôde"} ser ${files.length > 1 ? "lidos" : "lido"} ou não ${files.length > 1 ? "têm" : "tem"} o formato esperado (docs/run-format.md, seção 4.4). A fitness, a posição e o pai registrado continuam disponíveis.`,
       about: "A execução aberta do disco não é uma das execuções descritas acima; seus parâmetros são os registrados no próprio arquivo.",
     },
+    link: {
+      copy: "Copiar link",
+      copied: "Link copiado. Ele reabre esta execução, a geração, o período, as opções de visualização, o indivíduo selecionado e a célula fixada.",
+      copiedLocal: "Link copiado, sem a execução: ela foi aberta do disco. O link guarda a geração, o período, as opções de visualização, o indivíduo e a célula, que voltam quando a mesma execução for aberta do disco.",
+      failed: "Não foi possível copiar o link. Ele está na barra de endereço.",
+      localNote: "Uma execução aberta do disco não entra no link; o link guarda o restante da visualização.",
+      linkedLocal: "Este link foi feito com uma execução aberta do disco, que ele não contém. Abra a mesma execução para ver a geração, o indivíduo e a célula do link.",
+    },
     reading: "Como ler",
     read: [
       "As setas mostram para onde cada região da população se moveu, em média, entre gerações. É um mapa de vento, não o caminho de cada rede.",
@@ -250,6 +258,14 @@ export const T = {
       },
       unreadable: (files) => `${files.length > 1 ? "The side files" : "The side file"} ${files.join(", ")} could not be read or ${files.length > 1 ? "do" : "does"} not have the expected layout (docs/run-format.md, Section 4.4). Fitness, rank and the recorded parent are still available.`,
       about: "The run opened from disk is not one of the runs described above; its parameters are those recorded in its own file.",
+    },
+    link: {
+      copy: "Copy link",
+      copied: "Link copied. It reopens this run, the generation, the period, the display options, the selected individual and the pinned cell.",
+      copiedLocal: "Link copied, without the run: it was opened from disk. The link keeps the generation, the period, the display options, the individual and the cell, which return when the same run is opened from disk.",
+      failed: "The link could not be copied. It is in the address bar.",
+      localNote: "A run opened from disk is not part of the link; the link keeps the rest of the view.",
+      linkedLocal: "This link was made with a run opened from disk, which it does not contain. Open the same run to see the generation, the individual and the cell of the link.",
     },
     reading: "How to read it",
     read: [
